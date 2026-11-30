@@ -490,6 +490,7 @@ def test_capabilities_disclose_the_offline_engine(signed_in, monkeypatch):
         "vendor": None,
         "sends_customer_text": False,
         "daily_turns": 200,
+        "model_unavailable_reason": None,
     }
     monkeypatch.setenv("GIGMATE_ASSISTANT_ENABLED", "false")
     assert client.get("/api/v1/assistant/capabilities").json()["data"]["enabled"] is False

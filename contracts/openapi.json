@@ -750,6 +750,18 @@
             "title": "Engine",
             "type": "string"
           },
+          "model_unavailable_reason": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Unavailable Reason"
+          },
           "sends_customer_text": {
             "title": "Sends Customer Text",
             "type": "boolean"

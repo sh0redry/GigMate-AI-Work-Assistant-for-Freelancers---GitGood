@@ -2007,6 +2007,8 @@ export interface components {
        * @enum {string}
        */
       engine: "rules" | "model";
+      /** Model Unavailable Reason */
+      model_unavailable_reason?: string | null;
       /** Sends Customer Text */
       sends_customer_text: boolean;
       /** Vendor */

@@ -50,7 +50,8 @@ from gigmate.message_context import source_allowed
 
 log = logging.getLogger(__name__)
 
-LEASE = timedelta(seconds=60)
+# Planning and composing may each take one bounded model call (about 25 s).
+LEASE = timedelta(seconds=90)
 RETENTION = timedelta(days=30)
 FINAL = {"completed", "failed", "unknown", "superseded"}
 
@@ -76,13 +77,21 @@ def _stamp(value):
 
 
 def capabilities() -> dict:
-    """Batches 1–4 run only the offline rule engine: nothing leaves the server."""
+    """What answers questions, and whether bounded customer text may reach a vendor."""
+    from gigmate import assistant_model
+
+    reason = assistant_model.unavailable_reason()
+    model = reason is None
     return AssistantCapabilities(
         enabled=enabled(),
-        engine="rules",
-        vendor=None,
-        sends_customer_text=False,
+        engine="model" if model else "rules",
+        vendor=assistant_model.vendor() if model else None,
+        sends_customer_text=model,
         daily_turns=daily_limit(),
+        # Selected but not usable: say why instead of silently answering with rules.
+        model_unavailable_reason=(
+            reason if assistant_model.selected() and reason is not None else None
+        ),
     ).model_dump(mode="json")
 
 
@@ -490,7 +499,11 @@ class RulePlanner:
 
 
 def planner_for() -> Planner:
-    """Batches 1–2 ship only the offline planner; the reviewed model arrives in batch 5."""
+    """The reviewed model when every gate is open, otherwise the offline rules."""
+    from gigmate import assistant_model
+
+    if assistant_model.unavailable_reason() is None:
+        return assistant_model.ModelEngine()
     return RulePlanner()
 
 
@@ -817,10 +830,14 @@ def run_once(factory=Session, *, planner: Planner | None = None, composer=None, 
     turn_id, token, request = claimed
     planner = planner or planner_for()
     outcome, plan = None, None
+    from gigmate.assistant_model import ModelRefused
+
     try:
         plan = AssistantPlan.model_validate_json(planner.plan(request))
     except PlannerUnavailable:
         outcome = ("failed", "ASSISTANT_DISABLED")
+    except ModelRefused:
+        outcome = ("failed", "ASSISTANT_MODEL_REFUSED")
     except ValidationError:
         outcome = ("failed", "ASSISTANT_PLAN_INVALID")
     except Exception as error:  # an interrupted planner call may have been processed
@@ -832,7 +849,9 @@ def run_once(factory=Session, *, planner: Planner | None = None, composer=None, 
         if turn is None:
             return True
         turn.engine = getattr(planner, "engine", None)
+        calls = list(getattr(planner, "model_calls", []))
         if outcome:
+            turn.trace = {"model_calls": calls} if calls else None
             _finish(turn, outcome[0], finished_at, code=outcome[1])
             return True
         turn.intent = plan.intent
@@ -852,6 +871,8 @@ def run_once(factory=Session, *, planner: Planner | None = None, composer=None, 
             plan = AssistantPlan.model_validate(_selection_question(db, scope, plan.language))
             turn.intent, results, used = "clarify", [], used + [f"refused:{error.code}"]
         turn.trace = {"tools": used, "language": plan.language}
+        if calls:
+            turn.trace["model_calls"] = calls
         if plan.intent not in DRAFTING:
             _finish(
                 turn,
@@ -916,6 +937,7 @@ def _allowed_sources(request: dict) -> set[tuple[str, int]]:
 
 def _compose(factory, turn_id, token, plan, request, composer, injected, now) -> bool:
     from gigmate import assistant_drafts
+    from gigmate.assistant_model import ModelRefused
 
     composer = composer or composer_for()
     failure, composition = None, None
@@ -923,6 +945,8 @@ def _compose(factory, turn_id, token, plan, request, composer, injected, now) ->
         composition = AssistantComposition.model_validate_json(composer.compose(request))
     except ComposerUnavailable as error:
         failure = ("completed", error.code)
+    except ModelRefused:
+        failure = ("failed", "ASSISTANT_MODEL_REFUSED")
     except ValidationError:
         failure = ("failed", "ASSISTANT_COMPOSITION_INVALID")
     except Exception as error:
@@ -932,6 +956,7 @@ def _compose(factory, turn_id, token, plan, request, composer, injected, now) ->
         composition.kind != plan.intent
         or not {(s.message_id, s.message_revision) for s in composition.sources}
         <= _allowed_sources(request)
+        or _unrequested_links(composition.text, request.get("dictated"))
     ):
         # The text may only answer revisions the merchant selected or the bounded context held.
         composition, failure = None, ("failed", "ASSISTANT_COMPOSITION_INVALID")
@@ -941,6 +966,11 @@ def _compose(factory, turn_id, token, plan, request, composer, injected, now) ->
         if turn is None:
             return True
         turn.engine = getattr(composer, "engine", turn.engine)
+        composed = list(getattr(composer, "model_calls", []))
+        if composed:
+            trace = dict(turn.trace or {})
+            trace["model_calls"] = list(trace.get("model_calls", [])) + composed
+            turn.trace = trace
         if failure and failure[0] != "completed":
             _finish(turn, failure[0], finished_at, code=failure[1])
             return True
@@ -1013,6 +1043,15 @@ _UNAVAILABLE = {
         "This chat has no consented customer message to reply to.",
     ),
 }
+
+
+_LINK = re.compile(r"(?i)(?:https?://|www[.])[^ ]+")
+
+
+def _unrequested_links(text: str, dictated: str | None) -> bool:
+    """A draft may contain a link only if the merchant dictated that exact link."""
+    allowed = set(_LINK.findall(dictated or ""))
+    return any(link not in allowed for link in _LINK.findall(text))
 
 
 def _drafting_unavailable(language: str, code: str) -> dict:
@@ -1106,7 +1145,11 @@ class RuleComposer:
 
 
 def composer_for() -> Composer:
-    """Batch 3 ships only the offline composer; the reviewed model arrives in batch 5."""
+    """The reviewed model when every gate is open, otherwise the offline composer."""
+    from gigmate import assistant_model
+
+    if assistant_model.unavailable_reason() is None:
+        return assistant_model.ModelEngine()
     return RuleComposer()
 
 

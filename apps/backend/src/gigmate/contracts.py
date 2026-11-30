@@ -1682,3 +1682,5 @@ class AssistantCapabilities(Model):
     # Whether bounded consented customer text may be sent to that vendor.
     sends_customer_text: bool
     daily_turns: Positive
+    # Stable code when the model engine was selected but a gate is missing; rules answer.
+    model_unavailable_reason: Text | None = None
