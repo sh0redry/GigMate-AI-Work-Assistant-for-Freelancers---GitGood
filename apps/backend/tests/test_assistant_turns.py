@@ -6,6 +6,7 @@ Synthetic data only. No model, network, WhatsApp or sending is involved.
 import json
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -14,7 +15,9 @@ from sqlalchemy import func, select
 
 from gigmate import assistant, assistant_tools
 from gigmate.assistant_plan import ReadConversation
+from gigmate.contracts import AssistantTurnCommand
 from gigmate.db import (
+    Account,
     AgentDraftRow,
     AssistantTurn,
     ChangeRow,
@@ -25,6 +28,7 @@ from gigmate.db import (
     WahaSendAction,
     WorkOrderRow,
 )
+from gigmate.errors import BusinessError
 from gigmate.seed import uid
 
 CONV, ORDER, MESSAGE = uid(2), uid(3), uid(5)
@@ -496,3 +500,133 @@ def test_capabilities_disclose_the_offline_engine(signed_in, monkeypatch):
     assert client.get("/api/v1/assistant/capabilities").json()["data"]["enabled"] is False
     client.cookies.clear()
     assert client.get("/api/v1/assistant/capabilities").status_code == 401
+
+
+def test_long_order_list_is_bounded_and_worker_continues(signed_in, monkeypatch):
+    client, factory, _, headers = signed_in
+    with factory.begin() as db:
+        for _ in range(18):
+            oid = str(uuid4())
+            db.add(
+                WorkOrderRow(
+                    id=oid,
+                    account_id=uid(1),
+                    data={"id": oid, "version": 1, "summary": "单" * 120, "status": "confirmed"},
+                )
+            )
+
+    def run():
+        tid = ask(client, headers, "我现在有哪些订单？").json()["data"]["id"]
+        assert assistant.run_once(factory)
+        return turn_row(factory, tid)
+
+    answer = run().answer
+    assert len(answer["text"]) <= 2000 and "其余工单" in answer["text"]
+    assert 0 < len(answer["work_order_ids"]) < 18
+    assert answer["work_order_ids"] == [c["work_order_id"] for c in answer["citations"]]
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            assistant,
+            "_render_orders",
+            lambda *_: {"kind": "orders", "text": "x" * 2001, "work_order_ids": []},
+        )
+        assert run().error_code == "ASSISTANT_ANSWER_INVALID"
+    assert run().state == "completed"
+
+
+@pytest.mark.parametrize(
+    "intent,calls",
+    [
+        ("availability", [{"tool": "get_work_order", "target": "selected"}]),
+        ("polish", []),
+        ("reply_draft", []),
+    ],
+)
+def test_invalid_runtime_plan_isolated(signed_in, intent, calls):
+    client, factory, _, headers = signed_in
+    tid = ask(client, headers, "query").json()["data"]["id"]
+    planner = Fixed(
+        {"schema_version": "1.0.0", "language": "en", "intent": intent, "tool_calls": calls}
+    )
+    assert assistant.run_once(factory, planner=planner)
+    assert turn_row(factory, tid).error_code == "ASSISTANT_PLAN_INVALID"
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_pause_before_or_during_planning(signed_in, before):
+    client, factory, _, headers = signed_in
+    tid = ask(client, headers, "query", selected()).json()["data"]["id"]
+
+    def pause():
+        with factory.begin() as db:
+            db.get(ConversationRow, CONV).allowlisted = False
+
+    class Pause(Fixed):
+        def plan(self, request):
+            pause()
+            return super().plan(request)
+
+    if before:
+        pause()
+    planner = Pause({"schema_version": "1.0.0", "language": "en", "intent": "unsupported"})
+    assert assistant.run_once(factory, planner=planner)
+    assert planner.calls == int(not before)
+    assert turn_row(factory, tid).error_code == "CONSENT_REVOKED"
+
+
+@pytest.mark.parametrize("same_key", [True, False])
+def test_concurrent_turn_quota(signed_in, monkeypatch, same_key):
+    _, factory, engine, _ = signed_in
+    if engine.dialect.name != "postgresql":
+        pytest.skip("requires PostgreSQL row locks")
+    monkeypatch.setenv("GIGMATE_ASSISTANT_DAILY_TURNS", "1")
+    sync = threading.Barrier(2, timeout=10)
+
+    def submit(key):
+        try:
+            with factory.begin() as db:
+                owner = db.get(Account, uid(1))
+                sync.wait()
+                return assistant.submit(db, owner, AssistantTurnCommand(question="orders"), key)[
+                    "id"
+                ]
+        except BusinessError as exc:
+            return exc.code
+
+    with ThreadPoolExecutor(2) as pool:
+        values = list(pool.map(submit, ["a", "a" if same_key else "b"]))
+    with factory() as db:
+        tid = db.scalars(select(AssistantTurn.id)).one()
+    assert sorted(values) == sorted([tid, tid if same_key else "ASSISTANT_BUDGET_EXCEEDED"])
+
+
+@pytest.mark.parametrize("extra", ["none", "outside", "large"])
+def test_explicit_sources_anchor_bounded_composer_context(signed_in, extra):
+    client, factory, _, headers = signed_in
+    with factory.begin() as db:
+        now = datetime.now(UTC)
+        mid = app_message(
+            db, CONV, now - timedelta(hours=1), "旧" * 3000 if extra == "large" else "old"
+        )
+        newer = app_message(db, CONV, now, "recent")
+    sources = [
+        {"message_id": m, "message_revision": 1}
+        for m in ([mid, newer] if extra == "outside" else [mid])
+    ]
+    tid = ask(client, headers, "帮我回一下，说可以", selected(selected_sources=sources)).json()[
+        "data"
+    ]["id"]
+    seen = []
+
+    class Capture(assistant.RuleComposer):
+        def compose(self, request):
+            seen.extend(request["messages"])
+            return super().compose(request)
+
+    assert assistant.run_once(factory, composer=Capture())
+    answer = turn_row(factory, tid).answer
+    if extra == "none":
+        assert [m["message_id"] for m in seen] == [mid]
+        assert answer["kind"] == "draft"
+    else:
+        assert not seen and answer["kind"] == "clarification" and "五分钟" in answer["text"]

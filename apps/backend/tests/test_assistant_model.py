@@ -185,7 +185,7 @@ def test_composer_masks_phone_numbers_and_emails():
                     "message_id": message,
                     "message_revision": 1,
                     "occurred_at": "2026-11-30T01:00:00Z",
-                    "text": "打 +852 9123 4567 或 synthetic.user@example.com 找我",
+                    "text": "打 +852 9123 4567 或 +1.202.555.0134 或 synthetic.user@example.com 找我",
                 }
             ],
             "order": {"summary": "致电 61234567", "status": "confirmed", "field_status": {}},
@@ -194,6 +194,7 @@ def test_composer_masks_phone_numbers_and_emails():
     )
     sent = runner.payloads[0]["user"]
     assert "9123" not in sent and "61234567" not in sent and "example.com" not in sent
+    assert "0134" not in sent
     assert "[phone]" in sent and "[email]" in sent and message in sent
 
 

@@ -219,8 +219,8 @@ const assistantEnglish: Record<string, string> = {
   刷新回答: "Refresh answer",
   "助手仍在处理，可以稍后点“刷新回答”查看。":
     "The assistant is still working. Use “Refresh answer” later.",
-  "助手会把所选聊天最近的已授权消息（不含电话号码）发送给 {0} 处理。":
-    "The assistant sends recent authorised messages of the selected chat (without phone numbers) to {0}.",
+  "助手会把你的问题和所选或近期的已授权消息发送给 {0} 处理。客户消息中的常见电话和邮箱格式会被遮盖，请勿在问题中输入敏感信息。":
+    "The assistant sends your question and selected or recent authorised messages to {0}. Common phone and email formats in customer messages are masked. Keep sensitive information out of questions.",
   "助手使用 {0}，不会发送客户消息内容。":
     "The assistant uses {0} and does not send customer message text.",
   "助手已关闭。": "The assistant is turned off.",
@@ -290,8 +290,8 @@ const assistantCantonese: Record<string, string> = {
   刷新回答: "更新回答",
   "助手仍在处理，可以稍后点“刷新回答”查看。":
     "助手仲處理緊，稍後撳「更新回答」再睇。",
-  "助手会把所选聊天最近的已授权消息（不含电话号码）发送给 {0} 处理。":
-    "助手會將所選聊天最近嘅已授權訊息（唔包電話號碼）發送畀 {0} 處理。",
+  "助手会把你的问题和所选或近期的已授权消息发送给 {0} 处理。客户消息中的常见电话和邮箱格式会被遮盖，请勿在问题中输入敏感信息。":
+    "助手會將你嘅問題同所選或近期嘅已授權訊息發送畀 {0} 處理。客人訊息中常見嘅電話同電郵格式會被遮蓋，請勿喺問題中輸入敏感資料。",
   "助手使用 {0}，不会发送客户消息内容。":
     "助手使用 {0}，唔會發送客人訊息內容。",
   "助手已关闭。": "助手已關閉。",

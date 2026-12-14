@@ -109,6 +109,13 @@ export function AssistantPanel({
     }
   }
 
+  async function receive(turn: AssistantTurn) {
+    upsert(turn);
+    const done = FINAL_STATES.has(turn.status);
+    if (done && turn.answer?.draft_id) await loadDraft(turn.answer.draft_id);
+    return done;
+  }
+
   async function follow(id: string) {
     const current = alive.current;
     for (let attempt = 0; attempt < MAX_POLLS && current.active; attempt++) {
@@ -117,11 +124,7 @@ export function AssistantPanel({
       try {
         const turn = await api.turn(id, current.abort.signal);
         if (!current.active) return;
-        upsert(turn);
-        if (FINAL_STATES.has(turn.status)) {
-          if (turn.answer?.draft_id) await loadDraft(turn.answer.draft_id);
-          return;
-        }
+        if (await receive(turn)) return;
       } catch (error) {
         if (current.active) report(error as Error);
         return;
@@ -141,8 +144,7 @@ export function AssistantPanel({
       setPending(null);
       setThread(turn.thread_id);
       setQuestion("");
-      upsert(turn);
-      if (!FINAL_STATES.has(turn.status)) void follow(turn.id);
+      if (!(await receive(turn)) && current.active) void follow(turn.id);
     } catch (error) {
       if (!current.active) return;
       const code = (error as { code?: string }).code;
@@ -233,7 +235,7 @@ export function AssistantPanel({
               ? t("目前助手只用本地规则回答，不会把聊天内容发给模型供应商。")
               : caps.sends_customer_text
                 ? t(
-                    "助手会把所选聊天最近的已授权消息（不含电话号码）发送给 {0} 处理。",
+                    "助手会把你的问题和所选或近期的已授权消息发送给 {0} 处理。客户消息中的常见电话和邮箱格式会被遮盖，请勿在问题中输入敏感信息。",
                     caps.vendor ?? "",
                   )
                 : t("助手使用 {0}，不会发送客户消息内容。", caps.vendor ?? "")}
@@ -263,10 +265,12 @@ export function AssistantPanel({
             onAdopt={adopt}
             onRecheck={recheckDraft}
             onRefresh={async () => {
+              const current = alive.current;
               try {
-                upsert(await api.turn(turn.id, alive.current.abort.signal));
+                const updated = await api.turn(turn.id, current.abort.signal);
+                if (current.active) await receive(updated);
               } catch (error) {
-                report(error as Error);
+                if (current.active) report(error as Error);
               }
             }}
             onOpenOrder={onOpenOrder}

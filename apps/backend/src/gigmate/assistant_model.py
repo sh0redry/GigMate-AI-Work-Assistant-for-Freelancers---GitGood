@@ -35,7 +35,7 @@ MAX_RESULT_BYTES = 256 * 1024
 PROMPTS = Path(__file__).resolve().parent / "assistant_prompts"
 PRICE_ENVS = ("GIGMATE_LLM_COST_INPUT_USD_PER_1K", "GIGMATE_LLM_COST_OUTPUT_USD_PER_1K")
 
-_PHONE = re.compile(r"(?<![0-9])[+]?[0-9][0-9 ()-]{6,}[0-9](?![0-9])")
+_PHONE = re.compile(r"(?<![0-9])[+]?[0-9][0-9 ().-]{6,}[0-9](?![0-9])")
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}")
 
 

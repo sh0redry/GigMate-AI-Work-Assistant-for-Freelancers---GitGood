@@ -129,7 +129,10 @@ def get_work_order(db, scope: Scope, call: GetWorkOrder) -> dict:
 def read_conversation(db, scope: Scope, call: ReadConversation) -> dict:
     if scope.conversation is None:
         raise ToolUnavailable("ASSISTANT_SELECTION_REQUIRED")
-    messages = bounded_incoming(db, scope.conversation)
+    selected = {(s["message_id"], s["message_revision"]) for s in scope.selected_sources}
+    messages = bounded_incoming(db, scope.conversation, selected_ids=[mid for mid, _ in selected])
+    if selected and selected != {(m["message_id"], m["message_revision"]) for m in messages}:
+        raise ToolUnavailable("ASSISTANT_NARROW_SELECTION")
     return {
         "messages": list(messages),
         "citations": [

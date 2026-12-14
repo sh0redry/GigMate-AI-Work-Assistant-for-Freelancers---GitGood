@@ -163,6 +163,10 @@ function backend({
     if (url.endsWith("/assistant/turns") && options.method === "POST") {
       if (failPostOnce && !postFailed) {
         postFailed = true;
+        if (failPostOnce === "502") return new Response("", { status: 502 });
+        if (failPostOnce === "broken")
+          return new Response("{", { status: 202 });
+        if (failPostOnce === "empty") return Response.json({ data: {} });
         throw new TypeError("network down");
       }
       return Response.json({ data: submitted(posts++) }, { status: 202 });
@@ -592,4 +596,58 @@ test("unmounting stops polling", async () => {
   const before = calls.length;
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.equal(calls.length, before);
+});
+
+function recoveredDraft() {
+  return turnView(uid(60), {
+    intent: "reply_draft",
+    answer: { ...turnView(uid(60)).answer, kind: "draft", draft_id: uid(80) },
+  });
+}
+
+for (const failure of ["502", "broken", "empty"]) {
+  test(
+    "recovers a completed draft after " + failure + " with the same key",
+    async () => {
+      const calls = backend({
+        failPostOnce: failure,
+        submitted: recoveredDraft,
+      });
+      await mount({
+        conversation: CHAT,
+        adoptEnabled: true,
+        onAdopt: () => {},
+      });
+      await type("帮我回复");
+      await click(button("提问"));
+      await click(button("核对上次提问"));
+      const [first, second] = posts(calls);
+      assert.equal(
+        first.options.headers["Idempotency-Key"],
+        second.options.headers["Idempotency-Key"],
+      );
+      assert.equal(first.options.body, second.options.body);
+      assert.ok(button("放入输入框（不发送）"));
+    },
+  );
+}
+
+test("manual refresh after a polling failure loads the finished draft", async () => {
+  backend({ reads: { [uid(60)]: [recoveredDraft()] } });
+  const fetcher = globalThis.fetch;
+  let failed = false;
+  globalThis.fetch = async (url, options) => {
+    if (!failed && String(url).endsWith("/turns/" + uid(60))) {
+      failed = true;
+      return new Response("", { status: 502 });
+    }
+    return fetcher(url, options);
+  };
+  await mount({ conversation: CHAT, adoptEnabled: true, onAdopt: () => {} });
+  await type("帮我回复");
+  await click(button("提问"));
+  await settle();
+  assert.ok(failed);
+  await click(button("刷新回答"));
+  assert.ok(button("放入输入框（不发送）"));
 });

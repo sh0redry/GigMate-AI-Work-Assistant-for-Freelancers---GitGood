@@ -43,7 +43,7 @@ CONTEXT_MAX_MESSAGES = 8
 CONTEXT_MAX_BYTES = 8000
 
 
-def bounded_incoming(db, conversation, anchor=None, *, scan=40):
+def bounded_incoming(db, conversation, anchor=None, *, scan=40, selected_ids=None):
     """Current incoming revisions of one conversation allowed into model context.
 
     Takes the newest allowed message (or ``anchor``) and walks back at most five
@@ -66,7 +66,7 @@ def bounded_incoming(db, conversation, anchor=None, *, scan=40):
         .group_by(MessageRow.id)
         .subquery()
     )
-    rows = db.scalars(
+    query = (
         select(MessageRow)
         .join(
             latest,
@@ -77,8 +77,11 @@ def bounded_incoming(db, conversation, anchor=None, *, scan=40):
             MessageRow.conversation_id == conversation.id,
         )
         .order_by(MessageRow.data["occurred_at"].as_string().desc(), MessageRow.id)
-        .limit(scan)
     )
+    # Explicit selections anchor their own window and must not be displaced by newer text.
+    if selected_ids:
+        query = query.where(MessageRow.id.in_(selected_ids))
+    rows = db.scalars(query.limit(scan))
     allowed = []
     for row in rows:
         text = row.data.get("text")

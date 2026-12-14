@@ -64,6 +64,19 @@ export function assistantApi(csrf: string, fetcher: typeof fetch = fetch) {
       );
     }
     const result = await response.json().catch(() => null);
+    const valid =
+      result?.data &&
+      typeof result.data.id === "string" &&
+      (!init.key ||
+        (typeof result.data.thread_id === "string" &&
+          (FINAL_STATES.has(result.data.status) ||
+            ["queued", "running"].includes(result.data.status))));
+    if (post && (response.status >= 500 || (response.ok && !valid))) {
+      throw new WorkspaceError(
+        "RESULT_UNKNOWN",
+        t("暂时无法确认是否已提交。可以点“核对”，不会重复提问。"),
+      );
+    }
     if (!response.ok) {
       const code =
         response.status === 401

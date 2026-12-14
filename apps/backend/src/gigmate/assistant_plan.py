@@ -118,7 +118,11 @@ class AssistantPlan(_Strict):
             raise ValueError("clarify requires clarification_question")
         if self.intent != "clarify" and self.clarification_question is not None:
             raise ValueError("clarification_question is only for intent clarify")
-        if self.intent in {"availability", "order_status"} and not self.tool_calls:
+        if self.intent == "availability" and not any(
+            call.tool == "find_free_slots" for call in self.tool_calls
+        ):
+            raise ValueError("availability requires at least one read tool of type find_free_slots")
+        if self.intent == "order_status" and not self.tool_calls:
             raise ValueError(f"{self.intent} requires at least one read tool")
         return self
 

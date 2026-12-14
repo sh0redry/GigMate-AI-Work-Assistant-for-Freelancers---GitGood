@@ -36,6 +36,7 @@ from gigmate.contracts import (
     AssistantTurnView,
 )
 from gigmate.db import (
+    Account,
     AssistantThread,
     AssistantTurn,
     ConversationOrder,
@@ -157,6 +158,8 @@ def submit(db, account, command: AssistantTurnCommand, key: str | None, now=None
         )
     now = now or datetime.now(UTC)
     digest = _digest(command)
+    # A key may not exist yet. Serialize both lookup and rolling quota on its owner.
+    db.execute(select(Account.id).where(Account.id == account.id).with_for_update())
     existing = db.scalar(
         select(AssistantTurn).where(
             AssistantTurn.account_id == account.id, AssistantTurn.request_key == key
@@ -676,13 +679,24 @@ def _render_orders(language: str, results: list[dict]) -> dict:
             f"{wanted}嘅工單共 {len(orders)} 張：",
             f"{len(orders)} {wanted} work orders:",
         )
-        lines = "\n".join(
+        lines = [
             f"- {o['summary']}（{labels.get(o['status'], o['status'])}）"
             if language != "en"
             else f"- {o['summary']} ({labels.get(o['status'], o['status'])})"
             for o in orders
+        ]
+        more = _say(
+            language,
+            "其余工单请在工单页查看。",
+            "其他工單請到工單頁查看。",
+            "See the orders page for more.",
         )
-        text = head + "\n" + lines
+        text = "\n".join([head, *lines])
+        if len(text) > 2000:
+            while lines and len("\n".join([head, *lines, more])) > 2000:
+                lines.pop()
+            orders = orders[: len(lines)]
+            text = "\n".join([head, *lines, more])
     else:
         text = _say(
             language,
@@ -703,6 +717,7 @@ def render(plan: AssistantPlan, results: list[dict], *, customer_note: bool = Fa
         answer = _render_availability(language, found, customer_note)
     elif plan.intent == "order_status":
         answer = _render_orders(language, results)
+        citations = [c for c in citations if c.get("work_order_id") in answer["work_order_ids"]]
     else:
         answer = {
             "kind": "unsupported",
@@ -756,13 +771,16 @@ def _claim(factory, now):
         turn.state, turn.lease_token, turn.lease_until = "running", token, now + LEASE
         turn.attempts += 1
         turn.updated_at = now
+        scope = _scope_or_finish(db, turn, now)
+        if scope is None:
+            return True
         config = scheduling.settings(db, turn.account_id)
         from zoneinfo import ZoneInfo
 
         context = AssistantContext.model_validate(turn.context)
         default = config.default_duration_minutes
         if context.work_order_id:
-            order = db.get(WorkOrderRow, context.work_order_id)
+            order = scope.order
             schedule = (
                 ((order.data if order else {}).get("fields") or {}).get("schedule") or {}
             ).get("value")
@@ -828,6 +846,23 @@ def run_once(factory=Session, *, planner: Planner | None = None, composer=None, 
     if claimed in (None, True):
         return bool(claimed)
     turn_id, token, request = claimed
+    try:
+        return _execute(factory, turn_id, token, request, planner, composer, injected, now)
+    except ValidationError:
+        # Roll back any partial draft before recording the isolated turn failure.
+        with factory.begin() as db:
+            turn = _leased(db, turn_id, token)
+            if turn is not None:
+                _finish(
+                    turn,
+                    "failed",
+                    now if injected else datetime.now(UTC),
+                    code="ASSISTANT_ANSWER_INVALID",
+                )
+        return True
+
+
+def _execute(factory, turn_id, token, request, planner, composer, injected, now):
     planner = planner or planner_for()
     outcome, plan = None, None
     from gigmate.assistant_model import ModelRefused
@@ -858,17 +893,37 @@ def run_once(factory=Session, *, planner: Planner | None = None, composer=None, 
         scope = _scope_or_finish(db, turn, finished_at)
         if scope is None:
             return True
+        if plan.intent in DRAFTING and scope.conversation is None:
+            _finish(turn, "failed", finished_at, code="ASSISTANT_PLAN_INVALID")
+            return True
         scope.now = now if injected else None
         customer_note = plan.intent == "availability" and _has(
             (turn.question or "").lower(), _CUSTOMER
         )
         results, used = [], []
         try:
+            if (
+                plan.intent == "reply_draft"
+                and scope.selected_sources
+                and not any(c.tool == "read_conversation" for c in plan.tool_calls)
+            ):
+                _finish(turn, "failed", finished_at, code="ASSISTANT_PLAN_INVALID")
+                return True
             for call in plan.tool_calls:
                 results.append(assistant_tools.run(db, scope, call))
                 used.append(call.tool)
         except assistant_tools.ToolUnavailable as error:
-            plan = AssistantPlan.model_validate(_selection_question(db, scope, plan.language))
+            clarification = (
+                _clarify(
+                    plan.language,
+                    "请选择五分钟内的少量短消息，再试一次。",
+                    "請揀五分鐘內嘅少量短訊息再試。",
+                    "Select fewer, shorter messages within five minutes and try again.",
+                )
+                if error.code == "ASSISTANT_NARROW_SELECTION"
+                else _selection_question(db, scope, plan.language)
+            )
+            plan = AssistantPlan.model_validate(clarification)
             turn.intent, results, used = "clarify", [], used + [f"refused:{error.code}"]
         turn.trace = {"tools": used, "language": plan.language}
         if calls:
