@@ -60,6 +60,18 @@ def test_default_runtime_is_product_not_fixture_mode():
     assert result.stdout.strip() == "product"
 
 
+def test_assistant_settings_reach_both_product_services():
+    settings = {
+        "GIGMATE_ASSISTANT_ENABLED": "false",
+        "GIGMATE_ASSISTANT_ENGINE": "model",
+        "GIGMATE_ASSISTANT_DAILY_TURNS": "17",
+        "GIGMATE_ASSISTANT_DRAFT_TTL_MINUTES": "24",
+    }
+    overlay = start_product.model_overlay(settings)
+    for service in ("ingress", "ingress-worker"):
+        assert settings.items() <= overlay["services"][service]["environment"].items()
+
+
 def test_product_overlay_keeps_model_key_out_of_compose_and_process_arguments(monkeypatch):
     calls = []
     monkeypatch.setattr(
