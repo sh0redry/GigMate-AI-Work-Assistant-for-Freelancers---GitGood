@@ -861,7 +861,10 @@ def test_unknown_model_job_cannot_be_reassigned_but_can_be_dismissed(signed_in):
         assert db.get(Job, job_id).model_request_id == "synthetic:original-paid-call"
 
 
-def test_reviewed_provider_real_subprocess_calls_only_the_loopback_fake_vendor(monkeypatch):
+@pytest.mark.parametrize("bad_side", [False, True])
+def test_reviewed_provider_real_subprocess_calls_only_the_loopback_fake_vendor(
+    monkeypatch, bad_side
+):
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -873,7 +876,14 @@ def test_reviewed_provider_real_subprocess_calls_only_the_loopback_fake_vendor(m
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1] / "src"))
     calls = []
     request = _build_reschedule_request(text="Synthetic local-only message")
-    outcome = DisabledProvider().propose(request)
+    content = DisabledProvider().propose(request).proposal.model_dump_json()
+    if bad_side:
+        from test_extraction_split_partial import _two_orders, _with_side_request
+
+        request = _two_orders()
+        payload = _with_side_request()
+        payload["also_new_work_order"]["fields"][0]["field"] = {}
+        content = json.dumps(payload, ensure_ascii=False)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -889,7 +899,7 @@ def test_reviewed_provider_real_subprocess_calls_only_the_loopback_fake_vendor(m
                 }
             )
             value = {
-                "choices": [{"message": {"content": outcome.proposal.model_dump_json()}}],
+                "choices": [{"message": {"content": content}}],
                 "usage": {"prompt_tokens": 100, "completion_tokens": 20},
             }
             payload = json.dumps(value).encode()
@@ -912,7 +922,9 @@ def test_reviewed_provider_real_subprocess_calls_only_the_loopback_fake_vendor(m
         assert len(calls) == 1
         assert calls[0]["path"] == "/v1/chat/completions"
         assert calls[0]["request_id"] == result.request_id
-        assert result.proposal.assignment.value == "needs_review"
+        assert result.proposal.assignment.value == ("matched" if bad_side else "needs_review")
+        if bad_side:
+            assert result.proposal.changes
         assert result.input_tokens == 100 and result.output_tokens == 20
         assert result.cost_usd is not None
         assert calls[0]["body"]["max_tokens"] == 1000

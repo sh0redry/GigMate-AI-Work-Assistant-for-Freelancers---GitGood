@@ -1354,12 +1354,30 @@ test("a newly authorized conversation at version zero can open manual creation",
   await fill(input, "Synthetic first contact without message history");
   assert.equal(button("核对新工单").disabled, false);
 });
-test("a new job the customer mentioned opens creation with address and time prefilled", async () => {
+test("a new job the customer mentioned opens creation with address and time prefilled", async (ctx) => {
+  const timers = [];
+  ctx.mock.method(globalThis, "setInterval", (fn, delay) => {
+    if (delay === 5000) timers.push(fn);
+    return 0;
+  });
+  ctx.mock.getter(document, "hidden", () => false);
   const data = deliveryFixture();
   const conversation = data.order.conversation_ids[0],
     messageId = data.messages[0].id;
   const fallback = globalThis.fetch;
+  let available = true;
+  let delayed, lastSignal;
+  let hold = false;
   globalThis.fetch = async (url, options) => {
+    if (url.includes("/new-order-suggestions?") && hold) {
+      lastSignal = options.signal;
+      return new Promise((resolve) => {
+        delayed = () =>
+          resolve(Response.json({ items: [], next_cursor: null }));
+      });
+    }
+    if (url.includes("/new-order-suggestions?") && !available)
+      return Response.json({ items: [], next_cursor: null });
     if (url.endsWith("/workspace-capabilities"))
       return Response.json({
         data: {
@@ -1426,6 +1444,18 @@ test("a new job the customer mentioned opens creation with address and time pref
     document.body.textContent,
     /客人提到一件新事：「陈小姐另约全家福」/,
   );
+  available = false;
+  await act(async () => button("刷新").click());
+  assert.doesNotMatch(document.body.textContent, /客人提到一件新事/);
+  available = true;
+  await act(async () => timers.at(-1)());
+  assert.match(document.body.textContent, /客人提到一件新事/);
+  hold = true;
+  await act(async () => button("刷新").click());
+  hold = false;
+  await act(async () => button("刷新").click());
+  assert.ok(lastSignal.aborted);
+  await act(async () => delayed());
   await act(async () => button("另开一单（已预填）").click());
   const input = (prefix) =>
     [...document.querySelectorAll("label")]

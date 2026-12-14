@@ -198,6 +198,27 @@ _CHAT_FRAMING_TOKENS = 16
 _DATE_BEARING_FIELDS = frozenset({"schedule", "deadline"})
 
 
+def _scalar_value(field: object, value: object) -> object:
+    """Only flatten plain lists and exact quantity pairs, never lose qualifiers."""
+    if (
+        field == "specification"
+        and isinstance(value, list)
+        and value
+        and all(isinstance(item, str) and item.strip() for item in value)
+    ):
+        return "；".join(value)
+    if field == "quantity" and isinstance(value, dict) and set(value) == {"amount", "unit"}:
+        amount, unit = value["amount"], value["unit"]
+        if (
+            type(amount) in (int, float, str)
+            and str(amount).strip()
+            and isinstance(unit, str)
+            and unit.strip()
+        ):
+            return f"{amount} {unit}"
+    return value
+
+
 def _note_category(code: str) -> str:
     """Stable note family for a whole-message refusal code."""
     for family in (
@@ -1727,8 +1748,11 @@ class LLMProvider:
                     return problem
                 if changed:
                     rebound.append(True)
-            if basis is None and entry.get("field") in _DATE_BEARING_FIELDS:
-                keys = ("old_value", "new_value") if model is ProposalChange else ("value",)
+            keys = ("old_value", "new_value") if model is ProposalChange else ("value",)
+            for key in keys:
+                if key in entry:
+                    entry[key] = _scalar_value(entry.get("field"), entry[key])
+            if basis is None and field_of(entry) in _DATE_BEARING_FIELDS:
                 if any(_carries_a_date(entry.get(key)) for key in keys):
                     return invalid_basis or "llm:time-basis-missing:schedule"
             try:
@@ -2121,10 +2145,15 @@ class LLMProvider:
         basis, _ = self._time_basis(request)
         fields = raw.get("fields") if isinstance(raw.get("fields"), list) else []
         missing = raw.get("missing_fields") if isinstance(raw.get("missing_fields"), list) else []
+        questions = raw.get("unresolved_questions", [])
+        if not isinstance(questions, list):
+            return None
         kept = []
         for entry in fields:
-            if not isinstance(entry, dict):
+            if not isinstance(entry, dict) or not isinstance(entry.get("field"), str):
                 continue
+            if "value" in entry:
+                entry["value"] = _scalar_value(entry["field"], entry["value"])
             if request.recent_messages or request.clarification_context:
                 sources = entry.get("sources")
                 if (
@@ -2158,9 +2187,7 @@ class LLMProvider:
             "summary": raw.get("summary"),
             "fields": kept,
             "missing_fields": list(dict.fromkeys(m for m in missing if isinstance(m, str))),
-            "unresolved_questions": [
-                q for q in raw.get("unresolved_questions") or [] if isinstance(q, str) and q
-            ],
+            "unresolved_questions": [q for q in questions if isinstance(q, str) and q],
             "confidence": raw.get("confidence", 0.5),
         }
         try:

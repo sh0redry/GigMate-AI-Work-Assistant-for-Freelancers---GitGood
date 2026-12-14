@@ -602,3 +602,139 @@ def test_side_request_becomes_a_listed_suggestion_next_to_the_change(memory_fact
     )
     db.flush()
     assert db.scalar(available_suggestion_job(ACCOUNT_ID, side.event_id)) is not None
+
+    from gigmate.contracts import DismissSuggestionCommand
+    from gigmate.db import AuditRow
+    from gigmate.errors import BusinessError
+    from gigmate.product_commands import dismiss_suggestion
+
+    def dismiss(version):
+        return dismiss_suggestion(
+            db,
+            db.get(Account, ACCOUNT_ID),
+            side.id,
+            DismissSuggestionCommand(expected_context_version=version),
+            "retry",
+            str(uuid4()),
+        )
+
+    version = side.context_version
+    first = dismiss(version)
+    db.commit()
+    audits = list(db.scalars(select(AuditRow.id)))
+    assert dismiss(version) == first
+    db.flush()
+    assert audits and list(db.scalars(select(AuditRow.id))) == audits
+    assert [row.work_order_id for row in db.scalars(select(ChangeRow))] == [SECOND]
+    with pytest.raises(BusinessError) as err:
+        dismiss(version + 1)
+    assert err.value.code == "IDEMPOTENCY_CONFLICT"
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("field", []),
+        ("field", {}),
+        ("unresolved_questions", True),
+        ("unresolved_questions", 5),
+        ("unresolved_questions", "abc"),
+    ],
+)
+def test_bad_extra_request_keeps_primary(monkeypatch, key, value):
+    payload = _with_side_request()
+    side = payload["also_new_work_order"]
+    if key == "field":
+        side["fields"][0]["field"] = value
+    else:
+        side[key] = value
+    outcome, _ = _run(monkeypatch, payload, _two_orders())
+    assert outcome.proposal.assignment.value == "matched"
+    assert outcome.proposal.changes
+    if key != "field":
+        assert outcome.side_request is None
+
+
+def _suggestion_with(value, field="specification"):
+    return {
+        "assignment": "needs_review",
+        "work_order_id": None,
+        "base_work_order_version": None,
+        "candidates": [],
+        "changes": [],
+        "unresolved_questions": [],
+        "draft_text": None,
+        "new_work_order": {
+            "summary": "陈小姐证件照拍摄",
+            "fields": [
+                {
+                    "field": field,
+                    "value": value,
+                    "sources": [{"message_id": MESSAGE_ID, "message_revision": 1}],
+                    "reason": "客人列了要求。",
+                }
+            ],
+            "missing_fields": [],
+            "unresolved_questions": [],
+            "confidence": 0.9,
+        },
+    }
+
+
+def test_a_list_of_to_dos_becomes_one_text_value(monkeypatch):
+    payload = _suggestion_with(["带证件", "白色背景", "化淡妆"])
+    outcome, _ = _run(monkeypatch, payload, _grounded_request(candidate_work_order_ids=()))
+    assert outcome.refused_reason == "llm:needs-review"
+    field = outcome.proposal.new_work_order.fields[0]
+    assert field.value == "带证件；白色背景；化淡妆"
+
+
+def test_a_quantity_object_becomes_text(monkeypatch):
+    payload = _suggestion_with({"amount": 2, "unit": "套"}, field="quantity")
+    outcome, _ = _run(monkeypatch, payload, _grounded_request(candidate_work_order_ids=()))
+    assert outcome.proposal.new_work_order.fields[0].value == "2 套"
+
+
+def test_a_list_in_a_change_is_kept_as_text(monkeypatch):
+    payload = _address_payload()
+    payload["changes"][0]["field"] = "specification"
+    payload["changes"][0]["new_value"] = ["A4", "彩色", "双面"]
+    outcome, _ = _run(monkeypatch, payload, _grounded_request())
+    assert outcome.proposal.assignment.value == "matched"
+    assert outcome.proposal.changes[0].new_value == "A4；彩色；双面"
+
+
+def test_schedule_objects_are_never_rewritten(monkeypatch):
+    payload = _suggestion_with({"start": "明天下午"}, field="schedule")
+    payload["new_work_order"]["fields"].append(
+        {
+            "field": "address",
+            "value": "旺角弥敦道 1 号",
+            "sources": [{"message_id": MESSAGE_ID, "message_revision": 1}],
+            "reason": "客人给了地址。",
+        }
+    )
+    outcome, _ = _run(monkeypatch, payload, _grounded_request(candidate_work_order_ids=()))
+    # Not coerced into text: an unreadable time stays missing, never guessed.
+    suggestion = outcome.proposal.new_work_order
+    assert [f.field for f in suggestion.fields] == ["address"]
+    assert "schedule" in suggestion.missing_fields
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"amount": 2, "unit": "套", "per_person": True, "people": 3},
+        {"amount": 2, "unit": "套", "conditions": {"people": 3}},
+        {"amount": True, "unit": "套"},
+    ],
+)
+def test_quantity_with_qualifiers_is_left_for_review(monkeypatch, value):
+    payload = _suggestion_with(value, field="quantity")
+    payload["new_work_order"]["fields"].extend(
+        _suggestion_with(["带证件", "白色背景"])["new_work_order"]["fields"]
+    )
+    outcome, _ = _run(monkeypatch, payload, _grounded_request(candidate_work_order_ids=()))
+    suggestion = outcome.proposal.new_work_order
+    assert [f.field for f in suggestion.fields] == ["specification"]
+    assert "quantity" in suggestion.missing_fields

@@ -42,6 +42,11 @@ export function App() {
           ? "yue-Hant-HK"
           : "zh-CN";
   }, [language]);
+  const [suggestionTick, setSuggestionTick] = useState(0);
+  const refreshSuggestions = useCallback(
+    () => setSuggestionTick((v) => v + 1),
+    [setSuggestionTick],
+  );
   const [conversationIntent, setConversationIntent] = useState<
     ConversationIntent | undefined
   >(undefined);
@@ -468,6 +473,7 @@ export function App() {
             />
             {view === "home" && features.create_order && (
               <NewRequestBanner
+                refreshKey={suggestionTick}
                 csrf={login.csrf_token}
                 onOpen={(id) => {
                   navigate("create");
@@ -477,6 +483,7 @@ export function App() {
             )}
             {view === "home" && (
               <HomeWorkspace
+                onRefreshSuggestions={refreshSuggestions}
                 {...props}
                 key={login.account_id}
                 accountId={login.account_id}
@@ -504,6 +511,7 @@ export function App() {
                 </div>
                 {features.create_order && (
                   <NewRequestBanner
+                    refreshKey={suggestionTick}
                     csrf={login.csrf_token}
                     onOpen={(id) => {
                       navigate("create");
@@ -512,6 +520,7 @@ export function App() {
                   />
                 )}
                 <WorkOrderWorkspace
+                  onRefreshSuggestions={refreshSuggestions}
                   {...props}
                   key={login.account_id}
                   accountId={login.account_id}

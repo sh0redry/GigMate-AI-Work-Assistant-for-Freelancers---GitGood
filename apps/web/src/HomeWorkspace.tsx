@@ -33,6 +33,7 @@ type Props = {
   accountId: string;
   features?: Features;
   onSessionExpired: () => void;
+  onRefreshSuggestions?: () => void;
   onNavigate: (view: HomeView) => void;
   onOpenOrder: (id: string) => void;
   onOpenSend: (actionId: string) => void;
@@ -169,6 +170,7 @@ export function HomeWorkspace({
   accountId,
   features = unavailableFeatures,
   onSessionExpired,
+  onRefreshSuggestions,
   onNavigate,
   onOpenOrder,
   onOpenSend,
@@ -178,7 +180,10 @@ export function HomeWorkspace({
   const [data, setData] = useState<HomeData | null>(null);
   const [error, setError] = useState("");
   const [tick, setTick] = useState(0);
-  const refresh = useCallback(() => setTick((v) => v + 1), []);
+  const refresh = useCallback(() => {
+    setTick((v) => v + 1);
+    onRefreshSuggestions?.();
+  }, [onRefreshSuggestions]);
 
   useEffect(() => {
     const abort = new AbortController();

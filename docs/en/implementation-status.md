@@ -1,5 +1,11 @@
 # Implementation status and validation
 
+## Suggestion recovery and field values (#47, #49) — 2026-12-14
+
+Based on main 701fbf3. Ported the scalar examples and regression cases from Lena's c9b0f32 without the generic dictionary conversion. Prompt 1.8.1 keeps 1.8.0 context rules. Only a list of specification strings or an exact quantity amount/unit pair can be flattened. Additional qualifiers stay unresolved for review. Malformed side fields or questions cannot discard the primary change. A repeated dismissal recovers the original receipt before job-state routing. Home and the workbench refresh the banner on their normal cycles and discard stale results.
+
+Windows, PostgreSQL 17.9 configuration with isolated schemas and local fixtures. Related backend selection 358 passed, 1 skipped, 875 deselected, including the loopback vendor subprocess with NO_PROXY for localhost. Web 238 passed. API type check, formatting, typecheck, build, Ruff, contract and baseline checks passed. Existing bundle size warning. No live vendor, phone or sending. Independent onboarding (#1), real-device acceptance (#29) and observed novice usability (#38) still require separate evidence.
+
 ## PR #39 customer chats: main `80350b7` integration and Kyrie review fix — 2026-11-13
 
 Merged main `80350b7` (#45–#52) into `andy/customer-conversations`. Conflicts in App navigation/state, guided tour, navigation icons, order creation, translations, test list and both progress records were resolved by keeping both sides: main's Today home page (now the landing page), theme toggle, new-request suggestion banner and secondary WhatsApp connection entry remain; customer chats stay in the primary navigation, and chat-selected source hints and main's suggestion prefill both reach order creation.
