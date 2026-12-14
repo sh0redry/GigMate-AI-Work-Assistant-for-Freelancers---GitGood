@@ -259,8 +259,13 @@ def dismiss_suggestion(db, account, proposal_id, command, key, request_id):
     job = db.scalar(select(Job).where(Job.account_id == account.id, Job.event_id == row.event_id))
     if job is None:
         raise BusinessError(404, "NOT_FOUND", "Suggestion not found")
+    # A successful side dismissal changes error_code. Restore its receipt before routing.
+    scope = f"dismiss-side:{row.id}"
+    digest, cached = command_cache(db, account.id, scope, key, command.model_dump())
+    if cached:
+        return cached.data
     if job.state == "completed" and job.error_code is None:
-        return _dismiss_side_request(db, account, job, row, command, key, request_id)
+        return _dismiss_side_request(db, account, job, row, command, key, request_id, scope, digest)
     return assign_message(
         db,
         account,
@@ -273,16 +278,12 @@ def dismiss_suggestion(db, account, proposal_id, command, key, request_id):
     )
 
 
-def _dismiss_side_request(db, account, job, row, command, key, request_id):
+def _dismiss_side_request(db, account, job, row, command, key, request_id, scope, digest):
     """Discard the extra job noticed next to a matched change.
 
     The matched change itself is untouched; only the suggestion stops being
     listed or usable. Same receipt, context check and audit as a dismissal.
     """
-    scope = f"dismiss-side:{row.id}"
-    digest, cached = command_cache(db, account.id, scope, key, command.model_dump())
-    if cached:
-        return cached.data
     conversation = owned(db, ConversationRow, row.conversation_id, account.id)
     if not conversation.allowlisted:
         raise BusinessError(403, "CONSENT_REVOKED", "Conversation processing is paused")

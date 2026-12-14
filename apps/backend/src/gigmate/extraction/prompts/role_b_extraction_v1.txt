@@ -1,4 +1,4 @@
-prompt_version: 1.8.0
+prompt_version: 1.8.1
 role: role_b_extraction
 classification: synthetic-only
 
@@ -202,3 +202,8 @@ Quoted clarification facts are NOT calculated values: when the customer states
 a start and duration but no end, end_time is missing even if you can compute it.
 When they state a start/end but no duration, duration can stay missing. Incomplete
 new-order times belong in clarification, not an invalid timed object without end_at.
+
+Use scalar values for non-time fields. Join specification items with "；".
+Keep quantity units and all qualifiers (per person, group size, conditions)
+together in one string. Never collapse a qualified amount to a bare number.
+Do not output arrays or objects for non-time values.

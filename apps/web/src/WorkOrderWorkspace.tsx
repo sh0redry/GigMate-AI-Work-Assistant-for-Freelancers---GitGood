@@ -35,6 +35,7 @@ type Props = {
   features?: Features;
   initialSelected?: string;
   onSessionExpired: () => void;
+  onRefreshSuggestions?: () => void;
   onBusyChange: (busy: boolean) => void;
   onOpenSend?: (actionId: string) => void;
   onConnect?: () => void;
@@ -110,6 +111,7 @@ export function WorkOrderWorkspace({
   features = unavailableFeatures,
   initialSelected = "",
   onSessionExpired,
+  onRefreshSuggestions,
   onBusyChange,
   onOpenSend,
   onConnect,
@@ -144,13 +146,16 @@ export function WorkOrderWorkspace({
     store.start();
     if (initialSelected) store.select(initialSelected);
     const timer = setInterval(() => {
-      if (!document.hidden) store.poll();
+      if (!document.hidden) {
+        store.poll();
+        onRefreshSuggestions?.();
+      }
     }, 5000);
     return () => {
       clearInterval(timer);
       store.dispose();
     };
-  }, [store, initialSelected]);
+  }, [store, initialSelected, onRefreshSuggestions]);
   useEffect(() => {
     onBusyChange(state.mutating || commandBusy);
     return () => onBusyChange(false);
@@ -390,7 +395,10 @@ export function WorkOrderWorkspace({
             <button
               className="secondary small"
               disabled={state.loading || state.mutating}
-              onClick={() => void store.refresh()}
+              onClick={() => {
+                void store.refresh();
+                onRefreshSuggestions?.();
+              }}
             >
               {t("刷新")}
             </button>
